@@ -7,6 +7,8 @@ import {
   createNostrPairingMessage,
   generateTopic,
   generatePsk,
+  NOSTR_EXPIRY_POLICY_VERSION,
+  NOSTR_SESSION_TTL_MS,
 } from '@/lib/nostrUtil';
 import { getQrSequence } from '@/lib/qrUtil';
 import {
@@ -21,10 +23,10 @@ import { createEncryptedMessage } from '@/lib/crypto';
 import { toast } from '@/hooks/use-toast';
 
 const STORAGE_NOSTR_PAIRING = 'oms4web_nostr_pairing';
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 interface StoredPairing {
   transportVersion?: number;
+  expiryPolicy?: number;
   topicHex: string;
   pskHex: string;
   relays: string[];
@@ -67,8 +69,10 @@ function getInitialPairing(): StoredPairing | null {
     const raw = localStorage.getItem(STORAGE_NOSTR_PAIRING);
     if (raw) {
       const stored: StoredPairing = JSON.parse(raw);
-      if (stored.transportVersion !== 1 || (stored.expiresAt && Date.now() > stored.expiresAt)) {
-        console.log('[NostrContext] Stored pairing expired after 24h. Clearing storage.');
+      if (stored.transportVersion !== 1 || stored.expiryPolicy !== NOSTR_EXPIRY_POLICY_VERSION ||
+          !Number.isSafeInteger(stored.expiresAt) || Date.now() >= stored.expiresAt ||
+          stored.expiresAt - Date.now() > NOSTR_SESSION_TTL_MS + 30000) {
+        console.log('[NostrContext] Stored pairing expired or needs a new shared deadline.');
         localStorage.removeItem(STORAGE_NOSTR_PAIRING);
         return null;
       }
@@ -161,15 +165,16 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => document.removeEventListener('visibilitychange', expireOnResume);
   }, [disconnect, hasPairing]);
 
-  const savePairingToStorage = useCallback((topic: string, psk: Uint8Array, relays: string[], sKey: Uint8Array) => {
+  const savePairingToStorage = useCallback((topic: string, psk: Uint8Array, relays: string[], sKey: Uint8Array, expiresAt: number) => {
     try {
       const stored: StoredPairing = {
         topicHex: topic,
         transportVersion: 1,
+        expiryPolicy: NOSTR_EXPIRY_POLICY_VERSION,
         pskHex: bytesToHex(psk),
         relays,
         secretKeyHex: bytesToHex(sKey),
-        expiresAt: Date.now() + SESSION_TTL_MS,
+        expiresAt,
       };
       localStorage.setItem(STORAGE_NOSTR_PAIRING, JSON.stringify(stored));
     } catch (err) {
@@ -192,9 +197,9 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setStatus(newStatus);
         if (newStatus !== 'error') setError(null);
       },
-      onPaired: () => {
+      onPaired: (expiresAt) => {
         setHasPairing(true);
-        savePairingToStorage(topic, psk, relays, session.getSecretKey());
+        savePairingToStorage(topic, psk, relays, session.getSecretKey(), expiresAt);
       },
       onRelayStatus: (url, isConnected) => {
         relayStatuses.set(url, isConnected);
@@ -205,7 +210,6 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setConnectedRelaysCount(count);
       },
       onResponse: async (responsePayload) => {
-        savePairingToStorage(topic, psk, relays, session.getSecretKey());
         if (pendingUnlockResolveRef.current && pendingEncryptedDataRef.current) {
           const encData = pendingEncryptedDataRef.current;
           const resolve = pendingUnlockResolveRef.current;
@@ -228,6 +232,9 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               message: '',
             };
             const vaultData = await processKeyResponse(responsePayload, dummyContext);
+            if (sessionRef.current !== session || Date.now() >= session.getExpiresAt()) {
+              throw new Error('Nostr pairing expired before unlock completed');
+            }
             resolve(vaultData);
           } catch (err) {
             if (reject) {
@@ -240,10 +247,11 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setError(err.message);
         console.error('[NostrContext] Session error:', err);
       },
-    }, sKey);
+      onDisconnect: disconnect,
+    }, sKey, initialPairing.expiresAt);
 
     sessionRef.current = session;
-  }, [initialPairing, savePairingToStorage]);
+  }, [initialPairing, savePairingToStorage, disconnect]);
 
   const startPairing = useCallback(async (settings?: AppSettings, customRelays?: string[]) => {
     const generation = ++pairingGenerationRef.current;
@@ -294,10 +302,10 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setStatus(newStatus);
         if (newStatus !== 'error') setError(null);
       },
-      onPaired: () => {
+      onPaired: (expiresAt) => {
         pairingPendingRef.current = false;
         setHasPairing(true);
-        savePairingToStorage(topic, psk, relays, session.getSecretKey());
+        savePairingToStorage(topic, psk, relays, session.getSecretKey(), expiresAt);
         if (pendingEncryptedDataRef.current && !isUnlockRequestInFlightRef.current) {
           isUnlockRequestInFlightRef.current = true;
           try {
@@ -319,7 +327,6 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setConnectedRelaysCount(count);
       },
       onResponse: async (responsePayload) => {
-        savePairingToStorage(topic, psk, relays, session.getSecretKey());
         if (pendingUnlockResolveRef.current && pendingEncryptedDataRef.current) {
           const encData = pendingEncryptedDataRef.current;
           const resolve = pendingUnlockResolveRef.current;
@@ -342,6 +349,9 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               message: '',
             };
             const vaultData = await processKeyResponse(responsePayload, dummyContext);
+            if (sessionRef.current !== session || Date.now() >= session.getExpiresAt()) {
+              throw new Error('Nostr pairing expired before unlock completed');
+            }
             resolve(vaultData);
           } catch (err) {
             if (reject) {
@@ -354,11 +364,12 @@ export const NostrProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setError(err.message);
         console.error('[NostrContext] Session error:', err);
       },
+      onDisconnect: disconnect,
     });
 
     sessionRef.current = session;
     session.start();
-  }, [savePairingToStorage]);
+  }, [savePairingToStorage, disconnect]);
 
   const requestVaultUnlock = useCallback(async (encryptedData: Uint8Array): Promise<VaultData> => {
     if (!getInitialPairing()) {

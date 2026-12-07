@@ -48,9 +48,13 @@ export type NostrSessionStatus =
   | 'completed'
   | 'error';
 
+export const NOSTR_SESSION_TTL_SECONDS = 12 * 60 * 60;
+export const NOSTR_SESSION_TTL_MS = NOSTR_SESSION_TTL_SECONDS * 1000;
+export const NOSTR_EXPIRY_POLICY_VERSION = 2;
+
 export interface NostrSessionEvents {
   onStatusChange?: (status: NostrSessionStatus, detail?: string) => void;
-  onPaired?: () => void;
+  onPaired?: (expiresAt: number) => void;
   onRequest?: (payload: string, reqId?: string) => void;
   onResponse?: (payload: string, reqId?: string) => void;
   onDisconnect?: () => void;
@@ -88,7 +92,7 @@ export function createNostrPairingPayloadBytes(
   if (!/^[0-9a-f]{64}$/.test(topicHex) || psk.length !== 32 || ttl < 1 || ttl > 86400 || relays.length < 1 || relays.length > 32) throw new Error('Invalid pairing parameters');
   const topic = Uint8Array.from(topicHex.match(/../g)!, b => parseInt(b, 16));
   const urls = relays.map(relay => { const url = new URL(relay); if (url.protocol !== 'wss:' || url.username || url.password || !url.hostname || new TextEncoder().encode(relay).length > 2048) throw new Error('Invalid relay URL'); return blob(new TextEncoder().encode(relay)); });
-  const payload = concat(new Uint8Array([1]), topic, psk, u32(ttl), u32(86400), u16(relays.length), ...urls);
+  const payload = concat(new Uint8Array([1]), topic, psk, u32(ttl), u32(NOSTR_SESSION_TTL_SECONDS), u16(relays.length), ...urls);
   if (payload.length > 65536) throw new Error('Pairing payload too large');
   return payload;
     }
@@ -154,6 +158,8 @@ export class NostrSession {
   private connectionWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
   private replay: ReplayWindow;
   private pendingRequests = new Map<string, number>();
+  private expiresAt = 0;
+  private expiryTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     topicHex: string,
@@ -161,7 +167,8 @@ export class NostrSession {
     relays: string[] = DEFAULT_NOSTR_RELAYS,
     ttl: number = DEFAULT_NOSTR_TTL,
     events: NostrSessionEvents = {},
-    existingSecretKey?: Uint8Array
+    existingSecretKey?: Uint8Array,
+    expiresAt = 0
   ) {
     this.topicHex = topicHex;
     this.replay = new ReplayWindow(`oms4web_nostr_replay_${topicHex}`);
@@ -173,6 +180,30 @@ export class NostrSession {
     this.secretKey = existingSecretKey || generateSecretKey();
     this.publicKey = getPublicKey(this.secretKey);
     this.subId = 'oms_' + Math.random().toString(36).substring(2, 10);
+    this.expiresAt = expiresAt;
+    if (expiresAt > 0) this.scheduleExpiryCheck();
+  }
+
+  public getExpiresAt(): number {
+    return this.expiresAt;
+  }
+
+  private ensureNotExpired(): boolean {
+    if (this.isDestroyed) return false;
+    if (this.expiresAt > 0 && Date.now() >= this.expiresAt) {
+      this.setStatus('completed', 'Nostr pairing expired');
+      this.destroy();
+      this.events.onDisconnect?.();
+      return false;
+    }
+    return true;
+  }
+
+  private scheduleExpiryCheck(): void {
+    clearTimeout(this.expiryTimer);
+    this.expiryTimer = setTimeout(() => {
+      if (this.ensureNotExpired()) this.scheduleExpiryCheck();
+    }, Math.max(1, Math.min(60000, this.expiresAt - Date.now())));
   }
 
   public getSecretKey(): Uint8Array {
@@ -193,7 +224,7 @@ export class NostrSession {
    * Connect to all configured relays and subscribe to the topic filter
    */
   public start(): void {
-    if (this.isDestroyed || this.isStarted) return;
+    if (!this.ensureNotExpired() || this.isStarted) return;
     this.isStarted = true;
 
     this.setStatus('connecting');
@@ -204,7 +235,7 @@ export class NostrSession {
   }
 
   private connectRelay(relayUrl: string): void {
-    if (this.isDestroyed) return;
+    if (!this.ensureNotExpired()) return;
 
     try {
       const ws = new WebSocket(relayUrl);
@@ -214,7 +245,7 @@ export class NostrSession {
       }, 10000));
 
       ws.onopen = () => {
-        if (this.isDestroyed) {
+        if (!this.ensureNotExpired()) {
           ws.close();
           return;
         }
@@ -292,7 +323,7 @@ export class NostrSession {
 
   /** A restored pairing stays offline until an explicit send/unlock action. */
   private async waitForRelay(): Promise<void> {
-    if (this.isDestroyed) throw new Error('Nostr session disconnected');
+    if (!this.ensureNotExpired()) throw new Error('Nostr session disconnected or expired');
     if ([...this.sockets.values()].some(ws => ws.readyState === WebSocket.OPEN)) return;
     if (this.status === 'error') {
       // A new user action may retry a previously exhausted connection attempt.
@@ -314,7 +345,7 @@ export class NostrSession {
    * Handle an incoming Nostr event received from relays
    */
   private async handleInboundEvent(event: NostrEvent): Promise<void> {
-    if (!event || this.isDestroyed || !Array.isArray(event.tags) || typeof event.content !== 'string' || !Number.isSafeInteger(event.created_at)) return;
+    if (!this.ensureNotExpired() || !event || !Array.isArray(event.tags) || typeof event.content !== 'string' || !Number.isSafeInteger(event.created_at)) return;
 
     // Ignore events sent by ourselves (echoed back by relays)
     if (event.pubkey && event.pubkey.toLowerCase() === this.publicKey.toLowerCase()) return;
@@ -328,16 +359,24 @@ export class NostrSession {
     try {
       const combined = Uint8Array.from(atob(event.content), c => c.charCodeAt(0));
       const decryptedPlaintext = await decryptTransport(combined, this.psk, this.topicHex, event.pubkey, event.created_at);
-      if (this.isDestroyed) return;
+      if (!this.ensureNotExpired()) return;
       const parsedMsg = JSON.parse(decryptedPlaintext);
       if (parsedMsg.v !== 1 || !this.replay.accept(parsedMsg.msg_id, event.created_at)) return;
 
       switch (parsedMsg.type) {
         case 'paired':
+          if (!Number.isSafeInteger(parsedMsg.expires_at) || parsedMsg.expires_at <= Date.now() ||
+              parsedMsg.expires_at - Date.now() > NOSTR_SESSION_TTL_MS + 30000) {
+            this.events.onError?.(new Error('Pairing acknowledgment has no valid shared expiry. Update OneMoreSecret and pair again.'));
+            return;
+          }
+          if (this.expiresAt > 0 && this.expiresAt !== parsedMsg.expires_at) return;
+          this.expiresAt = parsedMsg.expires_at;
+          this.scheduleExpiryCheck();
           if (this.status !== 'peer_connected') {
             this.setStatus('peer_connected', 'Peer paired via PSK');
           }
-          this.events.onPaired?.();
+          this.events.onPaired?.(this.expiresAt);
           break;
 
         case 'request':
@@ -354,8 +393,9 @@ export class NostrSession {
           break;
 
         case 'disconnect':
-          this.events.onDisconnect?.();
           this.setStatus('completed', 'Peer disconnected');
+          this.destroy();
+          this.events.onDisconnect?.();
           break;
 
         default:
@@ -370,7 +410,7 @@ export class NostrSession {
    * Publish a PSK-encrypted Nostr Kind 25000 event to all connected relays
    */
   public async publishEncrypted(jsonPayload: object): Promise<NostrEvent | null> {
-    if (this.isDestroyed) return null;
+    if (!this.ensureNotExpired()) return null;
 
     try {
       await this.waitForRelay();
@@ -388,6 +428,7 @@ export class NostrSession {
       };
 
       const finalizedEvent = finalizeEvent(eventTemplate, this.secretKey);
+      if (!this.ensureNotExpired()) return null;
 
       const eventMsg = JSON.stringify(['EVENT', finalizedEvent]);
 
@@ -413,6 +454,7 @@ export class NostrSession {
 
   public async sendRequest(payload: string, reqId?: string): Promise<void> {
     await this.waitForRelay();
+    if (!this.ensureNotExpired()) throw new Error('Nostr pairing expired');
     this.setStatus('transmitting', 'Sending request payload');
     const id = reqId || crypto.randomUUID();
     for (const [key, expiry] of this.pendingRequests) if (expiry < Date.now()) this.pendingRequests.delete(key);
@@ -447,6 +489,8 @@ export class NostrSession {
     if (this.isDestroyed) return;
 
     this.isDestroyed = true;
+    clearTimeout(this.expiryTimer);
+    this.pendingRequests.clear();
 
     for (const waiter of this.connectionWaiters) waiter.reject(new Error('Nostr session disconnected'));
     for (const timer of this.connectionTimers.values()) clearTimeout(timer);
