@@ -83,6 +83,7 @@ export function PasswordForm({
   const [title, setTitle] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const isLinkedPassword = password.startsWith(OMS4WEB_REF);
   const [showPassword, setShowPassword] = useState(false);
   const [url, setUrl] = useState('');
   const [notes, setNotes] = useState('');
@@ -141,12 +142,11 @@ export function PasswordForm({
     setPasswordReadonly(false);
   };
 
-  const erasePassword = useCallback(() => {
+  const erasePassword = () => {
+    if (isLinkedPassword) setShowPassword(false);
     setPassword('');
-    if (entry) {
-      setPasswordReadonly(false);
-    }
-  }, [entry]);
+    setPasswordReadonly(false);
+  };
 
   const addTag = (tag: string) => {
     const parts = tag.split(/[\s,]+/).filter(Boolean);
@@ -193,7 +193,7 @@ export function PasswordForm({
       let finalPassword = password;
 
       // Check if password needs encryption
-      if (password && !isOmsText(password) && !password.startsWith(OMS4WEB_REF)) {
+      if (password && !isOmsText(password) && !isLinkedPassword) {
         if (settings.encryptionEnabled) {          
           try {
             finalPassword = await createEncryptedMessage(password, settings);
@@ -397,46 +397,36 @@ export function PasswordForm({
               <div className="flex flex-1 gap-1">
                 <Input
                   id="password"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  type={showPassword ? 'text' : 'password'}
+                  value={isLinkedPassword ? 'Linked password' : password}
+                  readOnly={isLinkedPassword}
+                  onChange={isLinkedPassword ? undefined : e => setPassword(e.target.value)}
+                  type={isLinkedPassword || showPassword ? 'text' : 'password'}
                   placeholder={isReadOnly ? ' ' : '••••••••'}
                   className="flex-1 font-mono"
                   disabled={isReadOnly || passwordReadonly}
                 />
-                {passwordReadonly && (
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button type="button" variant="ghost" size="icon" onClick={() => copyToClipboard(password)}>
-                          <Copy className="h-4 w-4" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Copy</TooltipContent>
-                    </Tooltip>
-                    {!isReadOnly && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button type="button" variant="ghost" size="icon" onClick={() => erasePassword()}>
-                            <Eraser className="h-4 w-4" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>Erase</TooltipContent>
-                      </Tooltip>
-                    )}
-                  </TooltipProvider>
-                )}
-                {isReadOnly && password && !passwordReadonly && (
+                {((passwordReadonly && !isLinkedPassword) || (isReadOnly && password)) && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button type="button" variant="ghost" size="icon" onClick={() => copyToClipboard(password)}>
                         <Copy className="h-4 w-4" />
                       </Button>
                     </TooltipTrigger>
-                    <TooltipContent>Copy password</TooltipContent>
+                    <TooltipContent>{passwordReadonly ? 'Copy' : 'Copy password'}</TooltipContent>
                   </Tooltip>
                 )}
-                {!passwordReadonly && !isReadOnly && (
+                {!isReadOnly && (isLinkedPassword || passwordReadonly) && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button type="button" variant="ghost" size="icon" onClick={erasePassword}
+                        aria-label={isLinkedPassword ? 'Remove password link' : 'Erase password'}>
+                        <Eraser className="h-4 w-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{isLinkedPassword ? 'Remove password link' : 'Erase'}</TooltipContent>
+                  </Tooltip>
+                )}
+                {!isLinkedPassword && !passwordReadonly && !isReadOnly && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -452,7 +442,7 @@ export function PasswordForm({
                   </Tooltip>
                 )}
               </div>
-              {!isReadOnly && settings.encryptionEnabled && <PasswordGenerator onGenerate={handlePasswordGenerated} />}
+              {!isLinkedPassword && !isReadOnly && settings.encryptionEnabled && <PasswordGenerator onGenerate={handlePasswordGenerated} />}
             </div>
           </div>
 
