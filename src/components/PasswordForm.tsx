@@ -32,7 +32,7 @@ import { Badge } from '@/components/ui/badge';
 import { PasswordGenerator } from '@/components/PasswordGenerator';
 import { useToast } from '@/hooks/use-toast';
 import { createEncryptedMessage } from '@/lib/crypto';
-import { OMS4WEB_REF, OMS_PREFIX } from "@/lib/constants";
+import { OMS4WEB_REF } from '@/lib/constants';
 import { normalizeTag } from '@/lib/tagUtils';
 import {
   Dialog,
@@ -65,6 +65,69 @@ interface ProtectionOption {
   Icon: React.ComponentType<{ className?: string }>;
 }
 
+const isReference = (value: string) => value.startsWith(OMS4WEB_REF);
+
+interface EntryFieldProps {
+  id?: string;
+  name: string;
+  value: string;
+  onChange: (value: string) => void;
+  onCopy?: (value: string) => void;
+  onErase?: () => void;
+  history: boolean;
+  encrypted?: boolean;
+  masked?: boolean;
+  placeholder: string;
+  className?: string;
+  autoFocus?: boolean;
+  rows?: number;
+  compact?: boolean;
+}
+
+function EntryField({
+  name, value, onChange, onCopy, onErase, history, encrypted, masked, placeholder, rows, compact, ...props
+}: EntryFieldProps) {
+  const linked = isReference(value);
+  const fieldProps = {
+    ...props,
+    value,
+    placeholder: history ? ' ' : placeholder,
+    disabled: history || (encrypted && !linked),
+    readOnly: linked,
+    onChange: linked ? undefined : (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(e.target.value),
+  };
+  const eraseLabel = linked ? `Remove ${name} link` : `Erase ${name}`;
+  const buttonSize = compact ? 'h-8 w-8' : undefined;
+
+  return (
+    <>
+      {rows ? <Textarea {...fieldProps} rows={rows} /> : <Input {...fieldProps} type={masked && !linked ? 'password' : 'text'} />}
+      {onCopy && value && (history || (encrypted && !linked)) && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button type="button" variant="ghost" size="icon" className={buttonSize}
+              aria-label={`Copy ${name}`} onClick={() => onCopy(value)}>
+              <Copy className="h-4 w-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent align="end">Copy {name}</TooltipContent>
+        </Tooltip>
+      )}
+      {!history && (linked || encrypted) && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button type="button" variant="ghost" size="icon" className={buttonSize}
+              aria-label={eraseLabel} onClick={onErase ?? (() => onChange(''))}>
+              <Eraser className="h-4 w-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent align="end">{eraseLabel}</TooltipContent>
+        </Tooltip>
+      )}
+    </>
+  );
+}
+
 export function PasswordForm({
   open,
   onOpenChange,
@@ -83,7 +146,7 @@ export function PasswordForm({
   const [title, setTitle] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const isLinkedPassword = password.startsWith(OMS4WEB_REF);
+  const isLinkedPassword = isReference(password);
   const [showPassword, setShowPassword] = useState(false);
   const [url, setUrl] = useState('');
   const [notes, setNotes] = useState('');
@@ -233,7 +296,7 @@ export function PasswordForm({
               return field; //already encrypted
             }
             if (field.protection !== 'encrypted') return field; //plain text     
-            if (field.value.startsWith(OMS4WEB_REF)) return field; //reference to another value 
+            if (isReference(field.value)) return field;
 
             // Encryption is required
             field.value = await createEncryptedMessage(field.value, settings);
@@ -321,111 +384,69 @@ export function PasswordForm({
           <div className="space-y-2">
             <Label htmlFor="title">Title</Label>
             <div className="flex gap-2">
-              <Input
+              <EntryField
                 id="title"
+                name="title"
                 value={title}
-                onChange={e => setTitle(e.target.value)}
-                placeholder={isReadOnly ? ' ' : 'e.g., Gmail, Netflix, Bank...'}
+                onChange={setTitle}
+                onCopy={copyToClipboard}
+                placeholder="e.g., Gmail, Netflix, Bank..."
                 autoFocus
-                disabled={isReadOnly}
+                history={isReadOnly}
                 className="flex-1"
               />
-              {isReadOnly && title && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon" onClick={() => copyToClipboard(title)}>
-                      <Copy className="h-4 w-4" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Copy title</TooltipContent>
-                </Tooltip>
-              )}
             </div>
           </div>
 
           <div className="space-y-2">
             <Label htmlFor="url">URL</Label>
             <div className="flex gap-2">
-              <Input
+              <EntryField
                 id="url"
+                name="URL"
                 value={url}
-                onChange={e => setUrl(e.target.value)}
-                placeholder={isReadOnly ? ' ' : 'https://example.com'}
-                disabled={isReadOnly}
+                onChange={setUrl}
+                onCopy={copyToClipboard}
+                placeholder="https://example.com"
+                history={isReadOnly}
                 className="flex-1"
               />
-              {isReadOnly && url && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon" onClick={() => copyToClipboard(url)}>
-                      <Copy className="h-4 w-4" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Copy URL</TooltipContent>
-                </Tooltip>
-              )}
             </div>
           </div>
 
           <div className="space-y-2">
             <Label htmlFor="username">Username / Email</Label>
             <div className="flex gap-2">
-              <Input
+              <EntryField
                 id="username"
+                name="username"
                 value={username}
-                onChange={e => setUsername(e.target.value)}
-                placeholder={isReadOnly ? ' ' : 'your@email.com'}
-                disabled={isReadOnly}
+                onChange={setUsername}
+                onCopy={copyToClipboard}
+                placeholder="your@email.com"
+                history={isReadOnly}
                 className="flex-1"
               />
-              {isReadOnly && username && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon" onClick={() => copyToClipboard(username)}>
-                      <Copy className="h-4 w-4" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Copy username</TooltipContent>
-                </Tooltip>
-              )}
             </div>
           </div>
 
           <div className="space-y-2">
             <Label htmlFor="password">Password</Label>
             <div className="flex gap-2">
-              <div className="flex flex-1 gap-1">
-                <Input
+              <div className="flex min-w-0 flex-1 gap-2">
+                <EntryField
                   id="password"
-                  value={isLinkedPassword ? 'Linked password' : password}
-                  readOnly={isLinkedPassword}
-                  onChange={isLinkedPassword ? undefined : e => setPassword(e.target.value)}
-                  type={isLinkedPassword || showPassword ? 'text' : 'password'}
-                  placeholder={isReadOnly ? ' ' : '••••••••'}
+                  name="password"
+                  value={password}
+                  onChange={setPassword}
+                  onCopy={copyToClipboard}
+                  onErase={erasePassword}
+                  masked={!showPassword}
+                  encrypted={passwordReadonly}
+                  history={isReadOnly}
+                  placeholder="••••••••"
                   className="flex-1 font-mono"
-                  disabled={isReadOnly || passwordReadonly}
                 />
-                {((passwordReadonly && !isLinkedPassword) || (isReadOnly && password)) && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button type="button" variant="ghost" size="icon" onClick={() => copyToClipboard(password)}>
-                        <Copy className="h-4 w-4" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{passwordReadonly ? 'Copy' : 'Copy password'}</TooltipContent>
-                  </Tooltip>
-                )}
-                {!isReadOnly && (isLinkedPassword || passwordReadonly) && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button type="button" variant="ghost" size="icon" onClick={erasePassword}
-                        aria-label={isLinkedPassword ? 'Remove password link' : 'Erase password'}>
-                        <Eraser className="h-4 w-4" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{isLinkedPassword ? 'Remove password link' : 'Erase'}</TooltipContent>
-                  </Tooltip>
-                )}
                 {!isLinkedPassword && !passwordReadonly && !isReadOnly && (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -513,25 +534,17 @@ export function PasswordForm({
           <div className="space-y-2">
             <Label htmlFor="notes">Notes</Label>
             <div className="flex gap-2">
-              <Textarea
+              <EntryField
                 id="notes"
+                name="notes"
                 value={notes}
-                onChange={e => setNotes(e.target.value)}
-                placeholder={isReadOnly ? ' ' : 'Additional notes, recovery codes, security questions...'}
+                onChange={setNotes}
+                onCopy={copyToClipboard}
+                placeholder="Additional notes, recovery codes, security questions..."
                 rows={3}
-                disabled={isReadOnly}
+                history={isReadOnly}
                 className="flex-1"
               />
-              {isReadOnly && notes && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon" onClick={() => copyToClipboard(notes)}>
-                      <Copy className="h-4 w-4" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Copy notes</TooltipContent>
-                </Tooltip>
-              )}
             </div>
           </div>
 
@@ -547,55 +560,36 @@ export function PasswordForm({
             </div>
             {customFields.map(field => (
               <div key={field.id} className="flex gap-2 items-start p-3 rounded-lg bg-muted/50">
-                <div className="flex-1 space-y-2">
-                  <Input
-                    value={field.label}
-                    onChange={e => updateCustomField(field.id, { label: e.target.value })}
-                    placeholder={isReadOnly ? ' ' : 'Field name'}
-                    className="h-8"
-                    disabled={isReadOnly}
-                  />
+                <div className="min-w-0 flex-1 space-y-2">
                   <div className="flex gap-1">
-                    <Input
-                      value={field.value}
-                      onChange={e => updateCustomField(field.id, { value: e.target.value })}
-                      placeholder={isReadOnly ? ' ' : 'Value'}
-                      type={field.protection !== 'none' ? 'password' : 'text'}
-                      className="h-8 font-mono flex-1"
-                      disabled={isReadOnly || field.readonly}
+                    <EntryField
+                      name="field name"
+                      value={field.label}
+                      onChange={label => updateCustomField(field.id, { label })}
+                      placeholder="Field name"
+                      className="h-8 flex-1"
+                      history={isReadOnly}
+                      compact
                     />
-                    {isReadOnly && field.value && !field.readonly && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => copyToClipboard(field.value)}>
-                            <Copy className="h-4 w-4" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>Copy</TooltipContent>
-                      </Tooltip>
-                    )}
-                    {field.readonly && (
-                      <TooltipProvider>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => copyToClipboard(field.value)}>
-                              <Copy className="h-4 w-4" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Copy</TooltipContent>
-                        </Tooltip>
-                        {!isReadOnly && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => updateCustomField(field.id, { value: '', readonly: false, protection: 'none' })}>
-                                <Eraser className="h-4 w-4" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>Erase</TooltipContent>
-                          </Tooltip>
-                        )}
-                      </TooltipProvider>
-                    )}
+                  </div>
+                  <div className="flex gap-1">
+                    <EntryField
+                      name="field value"
+                      value={field.value}
+                      onChange={value => updateCustomField(field.id, { value })}
+                      onCopy={copyToClipboard}
+                      onErase={() => updateCustomField(field.id, {
+                        value: '',
+                        readonly: false,
+                        protection: isReference(field.value) ? field.protection : 'none',
+                      })}
+                      placeholder="Value"
+                      masked={field.protection !== 'none'}
+                      encrypted={field.readonly}
+                      className="h-8 font-mono flex-1"
+                      history={isReadOnly}
+                      compact
+                    />
                   </div>
                   <div className="flex items-center gap-3">
                     {/* The "Label" is now just a subtle text prefix or you can remove it entirely */}
@@ -607,7 +601,7 @@ export function PasswordForm({
                       className="flex flex-row gap-1"
                       value={field.protection}
                       onValueChange={v => updateCustomField(field.id, { protection: v as CustomFieldProtection })}
-                      disabled={isReadOnly || field.readonly}
+                      disabled={isReadOnly || field.readonly || isReference(field.value)}
                     >
                       {([
                         { id: 'none', Icon: Eye },
